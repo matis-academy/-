@@ -64,7 +64,8 @@ const FINAL_FRAG = /* glsl */`
   varying vec2 vUv;
   uniform sampler2D tHDR;
   uniform float uScale, uNoise, uChroma, uSeed, uVignette, uDro, uPeak, uZebra, uZebraHi, uFlk, uFlkPhase, uFlkBands;
-  uniform int uLook;
+  uniform int uLook, uPP;     // uPP: 0 — профиль выкл., 1 — S-Log3 + S-Gamut3.Cine, 2 — S-Log3 + S-Gamut3, 3 — S-Cinetone, 4 — прочие PP (стандартная гамма)
+  uniform float uClip;        // S-Log3: предел матрицы в единицах отражения (18 % серого = 0,18)
   uniform vec3 uWB, uPeakColor;
   uniform vec2 uRes;
   const vec3 LUMA = vec3(0.2126, 0.7152, 0.0722);
@@ -93,6 +94,25 @@ const FINAL_FRAG = /* glsl */`
     else if (uLook == 9) s = vec3(l) * vec3(1.07, 0.95, 0.78);                           // SE — сепия
     return clamp(s, 0.0, 1.0);
   }
+  // S-Log3 (Sony, «Technical Summary for S-Gamut3.Cine/S-Log3 and S-Gamut3/S-Log3»): отражение → 10-бит код,
+  // 18 % серого = 420 (41 IRE), 90 % белого = 598 (61 IRE), чёрный = 95. На экран камеры идёт уровень видео (код − 64) / 876.
+  // Матрицы Rec.709 → S-Gamut3.Cine / S-Gamut3 посчитаны по первичным цветам Sony (белая точка D65).
+  vec3 slog3(vec3 c){
+    vec3 g = uPP == 1
+      ? vec3(dot(c, vec3(0.64568, 0.25911, 0.09521)), dot(c, vec3(0.08753, 0.75970, 0.15277)), dot(c, vec3(0.03696, 0.12928, 0.83376)))
+      : vec3(dot(c, vec3(0.56605, 0.34276, 0.09119)), dot(c, vec3(0.07696, 0.79905, 0.12398)), dot(c, vec3(0.02235, 0.10861, 0.86904)));
+    g = min(max(g, 0.0) * 1.5, vec3(uClip));          // средне-серый симулятора 0,12 → 18 % отражения
+    vec3 hi = 420.0 + log((g + 0.01) / 0.19) / log(10.0) * 261.5;
+    vec3 lo = g * (171.2102946929 - 95.0) / 0.01125 + 95.0;
+    return clamp((mix(lo, hi, step(0.01125, g)) - 64.0) / 876.0, 0.0, 1.0);
+  }
+  // S-Cinetone: формулы Sony не публикует. Приближение по описанию Sony: естественные полутона, мягкий контраст,
+  // плавный уход светов, мягкие цвета и тёплая кожа. Кривая по ступеням экспозиции: серый ≈ 43 %, белый 90 % ≈ 80 %, дальше — мягкое плечо.
+  vec3 cinetone(vec3 c){
+    vec3 e = log2(max(c * 1.5, 1e-5) / 0.18);
+    vec3 y = 0.98 / (1.0 + exp(-0.756 * (e - 0.325)));
+    return clamp(sat(y, 0.92) * vec3(1.015, 1.0, 0.985), 0.0, 1.0);
+  }
   float dispLum(vec2 uv){ return dot(aces(expose(texture2D(tHDR, uv).rgb)), LUMA); }
   void main(){
     vec3 c = expose(texture2D(tHDR, vUv).rgb);
@@ -105,7 +125,8 @@ const FINAL_FRAG = /* glsl */`
     float amp = uNoise * (0.35 + 0.65 / (1.0 + lum * 6.0));
     c += (hash(q) - 0.5) * amp * max(lum, 0.02) * 6.0;
     c += (vec3(hash(q + 17.1), hash(q + 41.7), hash(q + 83.3)) - 0.5) * uChroma * max(lum, 0.02) * 5.0;
-    vec3 s = look(toSRGB(aces(max(c, 0.0))));
+    vec3 s = uPP == 1 || uPP == 2 ? slog3(max(c, 0.0)) : uPP == 3 ? cinetone(c) : toSRGB(aces(max(c, 0.0)));
+    if (uPP == 0) s = look(s);                    // при включённом профиле творческий вид не применяется (как на камере)
     // Зебра: штриховка там, где яркость в пределах порогов (верхний — для «Пользоват.» с диапазоном)
     if (uZebra > 0.0 && dot(s, LUMA) >= uZebra && dot(s, LUMA) <= uZebraHi && mod(gl_FragCoord.x + gl_FragCoord.y, 10.0) < 4.0) s = mix(s, vec3(0.15), 0.6);
     // Пикинг: подсветка резких контуров
@@ -156,7 +177,10 @@ const hdrRT = (w, h, depth, samples = 0) => {
 };
 
 export const LOOKS = ['ST', 'PT', 'NT', 'VV', 'VV2', 'FL', 'IN', 'SH', 'BW', 'SE'];
+// Профиль изображения → код шейдера: PP8 — S-Log3/S-Gamut3.Cine, PP9 — S-Log3/S-Gamut3, PP11 — S-Cinetone, остальные PP — стандартная гамма
+export const ppCode = (pp) => (!pp || pp === 'off' ? 0 : pp === 'PP8' ? 1 : pp === 'PP9' ? 2 : pp === 'PP11' ? 3 : 4);
 export const METER_W = 64, METER_H = 43;
+export const HIST_W = 96, HIST_H = 64;   // уменьшенный готовый кадр для гистограммы
 
 export class Pipeline {
   constructor(renderer, { mobile = false } = {}) {
@@ -180,7 +204,7 @@ export class Pipeline {
       vertexShader: VERT, fragmentShader: FINAL_FRAG, depthTest: false, depthWrite: false,
       uniforms: {
         tHDR: { value: null }, uScale: { value: 1 }, uNoise: { value: 0 }, uChroma: { value: 0 }, uSeed: { value: 0 }, uVignette: { value: 0 },
-        uRes: { value: new THREE.Vector2() }, uWB: { value: new THREE.Vector3(1, 1, 1) }, uLook: { value: 0 }, uDro: { value: 0 },
+        uRes: { value: new THREE.Vector2() }, uWB: { value: new THREE.Vector3(1, 1, 1) }, uLook: { value: 0 }, uPP: { value: 0 }, uClip: { value: 11.52 }, uDro: { value: 0 },
         uPeak: { value: 0 }, uPeakColor: { value: new THREE.Vector3(1, 0.1, 0.1) }, uZebra: { value: 0 }, uZebraHi: { value: 9 },
         uFlk: { value: 0 }, uFlkPhase: { value: 0 }, uFlkBands: { value: 0 },
       },
@@ -203,6 +227,9 @@ export class Pipeline {
     this.meterRT = new THREE.WebGLRenderTarget(METER_W, METER_H, { minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter });
     this.meterPx = new Uint8Array(METER_W * METER_H * 4);
     this.meterLog = new Float32Array(METER_W * METER_H);
+    // гистограмма: тот же финальный шейдер (творческий вид, DRO, ББ), но в маленький кадр — как на камере, по готовой картинке
+    this.histRT = new THREE.WebGLRenderTarget(HIST_W, HIST_H, { minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, depthBuffer: false });
+    this.histPx = new Uint8Array(HIST_W * HIST_H * 4);
     this.w = this.h = 0;
   }
 
@@ -245,15 +272,18 @@ export class Pipeline {
   _final(p, scale, target, live) {
     const fu = this.finalMat.uniforms;
     fu.uScale.value = p.gain * scale;
-    const nr = p.nr || 1;                  // ослабленное шумоподавление — больше шума на высоких ISO
-    const k = p.iso > 800 ? nr : 1 + (nr - 1) * (p.iso / 800);
-    fu.uNoise.value = 0.0045 * Math.sqrt(p.iso / 100) * k;
-    fu.uChroma.value = p.iso > 3200 ? 0.0028 * Math.sqrt(p.iso / 3200) * k : 0;
+    const nr = p.nr || 1;
+    const iso = p.noiseIso || p.iso;       // S-Log: ISO 800 — родная чувствительность, шум считаем как у ISO 100 (предположение)                  // ослабленное шумоподавление — больше шума на высоких ISO
+    const k = iso > 800 ? nr : 1 + (nr - 1) * (iso / 800);
+    fu.uNoise.value = 0.0045 * Math.sqrt(iso / 100) * k;
+    fu.uChroma.value = iso > 3200 ? 0.0028 * Math.sqrt(iso / 3200) * k : 0;
     fu.uSeed.value = Math.floor(Math.random() * 1000);
     fu.uVignette.value = Math.max(0, 0.38 - (p.N - 1.4) * 0.07);
     fu.uRes.value.set(this.w, this.h);
     fu.uWB.value.set(...(p.wb || [1, 1, 1]));
     fu.uLook.value = Math.max(0, LOOKS.indexOf(p.look || 'ST'));
+    fu.uPP.value = ppCode(p.pp);
+    fu.uClip.value = 11.52;               // S-Log3: ≈ 6 ступеней над средне-серым до предела матрицы (предположение)
     fu.uDro.value = Number(p.dro) || 0;
     fu.uPeak.value = live && p.peak ? p.peak : 0;      // множитель порога: меньше — больше контуров
     if (p.peakColor) fu.uPeakColor.value.set(...p.peakColor);
@@ -322,6 +352,18 @@ export class Pipeline {
       out[y * METER_W + x] = ((px[i] + px[i + 1] / 255) / 255) * 40 - 24;
     }
     return out;
+  }
+
+  // Гистограмма по готовому изображению: последний живой кадр через финальный шейдер с теми же параметрами
+  // (творческий вид, DRO, баланс белого, экспозиция), без зебры и пикинга. Возвращает RGBA HIST_W × HIST_H.
+  readHist() {
+    const fu = this.finalMat.uniforms, peak = fu.uPeak.value, zebra = fu.uZebra.value, src = fu.tHDR.value;
+    fu.uPeak.value = 0; fu.uZebra.value = 0; fu.tHDR.value = this.mixRT.texture;
+    this.finalQ.render(this.r, this.histRT);
+    fu.uPeak.value = peak; fu.uZebra.value = zebra; fu.tHDR.value = src;
+    this.r.readRenderTargetPixels(this.histRT, 0, 0, HIST_W, HIST_H, this.histPx);
+    this.r.setRenderTarget(null);
+    return this.histPx;
   }
 
   capture(scene, camera, p, { frames, step }) {

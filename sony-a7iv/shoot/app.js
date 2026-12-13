@@ -1,9 +1,9 @@
 import * as THREE from 'three';
-import * as O from './optics.js?v=4';
+import * as O from './optics.js?v=5';
 import { LENSES, lensById } from './lenses.js?v=2';
-import { Pipeline, METER_W, METER_H } from './pipeline.js?v=5';
-import { CameraMenu } from './menu.js?v=10';
-import { MISSIONS, missionById } from './tasks.js?v=4';
+import { Pipeline, METER_W, METER_H } from './pipeline.js?v=7';
+import { CameraMenu } from './menu.js?v=12';
+import { MISSIONS, missionById } from './tasks.js?v=5';
 import { Tour } from './tour.js?v=1';
 import * as Park from './scenes/park.js?v=4';
 import * as Night from './scenes/night.js?v=4';
@@ -30,7 +30,7 @@ const DEFAULTS = {
   mode: 'A', N: 2.8, t: 1 / 250, iso: 'AUTO', ec: 0, autoMinSS: 'std',
   fm: 'AF-S', area: 'point', eyeAF: true, eyeSubj: 'human', mfDist: 3,
   meter: 'multi', spotLink: 'center',
-  wb: 'AWB', wbK: 5500, awbPri: 'std', dro: false, look: 'ST',
+  wb: 'AWB', wbK: 5500, awbPri: 'std', dro: false, look: 'ST', pp: 'off',
   zebraOn: false, zebraLvl: 101, peakOn: false, peakLvl: 1, peakColor: 'white',
   // «Пользоват. 1/2» уровня зебры (справочник, стр. 192, «Совет»): 1 — стандартное значение и диапазон, 2 — минимальное значение
   zc1: { range: true, std: 70, rng: 5, min: 101 }, zc2: { range: false, std: 70, rng: 5, min: 101 },
@@ -81,6 +81,13 @@ const ZONE_W = 0.3, ZONE_H = 0.4;     // размер зоны «Зонная ф
 let touchTrack = false;              // отслеживание, запущенное касанием (Сенс. отслежив.)
 const tracking = () => S.area === 'track' || touchTrack;
 const evSource = () => (lockedEV ?? meterEV);
+// Профиль изображения (MENU → Эксп./цвет → Профиль изобр.). Справочник ILCE-7M4: при PP творческий вид зафиксирован, DRO не работает.
+const ppOn = (pp = S.pp) => !!pp && pp !== 'off';
+const ppLog = (pp = S.pp) => ['PP7', 'PP8', 'PP9'].includes(pp);       // гамма S-Log2 / S-Log3
+const isoMin = (pp = S.pp) => (ppLog(pp) ? 800 : 100);                  // Sony: родная чувствительность в S-Log — ISO 800
+const isoList = () => ['AUTO', ...O.ISOS.filter((v) => v >= isoMin())];
+// параметры профиля для рендера: стиль и DRO при включённом профиле не действуют, в S-Log шум как у ISO 100 (предположение)
+const ppParams = (st, iso) => (ppOn(st.pp) ? { pp: st.pp, look: 'ST', dro: 0, noiseIso: ppLog(st.pp) ? iso / 8 : iso } : { pp: 'off', look: st.look, dro: st.dro });
 const gainFor = (res) => GAIN0 * 2 ** (12 + O.isoShift(res.iso) - O.settingsEV(res.N, res.t));
 
 // ───────────────────────── Рендер ─────────────────────────
@@ -295,7 +302,6 @@ function control(el, cfg) {
   steps.forEach((b) => b.addEventListener('click', () => set(cfg.index() + +b.dataset.d)));
   return api;
 }
-const ISO_LIST = ['AUTO', ...O.ISOS];
 const MF_LIST = [0.28, 0.3, 0.35, 0.4, 0.45, 0.5, 0.6, 0.7, 0.8, 1, 1.2, 1.5, 2, 2.5, 3, 3.5, 4, 5, 6, 8, 10, 12, 15, 20, 30, 50, 100, 1000];
 const idx = (list, v) => { let bi = 0, bd = Infinity; list.forEach((x, i) => { const d = typeof x === 'number' && typeof v === 'number' ? Math.abs(Math.log(x) - Math.log(v)) : (x === v ? 0 : Infinity); if (d < bd) { bd = d; bi = i; } }); return bi; };
 const mfList = () => MF_LIST.filter((d) => d >= lens().minFocus(S.f) - 1e-6);
@@ -315,7 +321,7 @@ const C = {
   }),
   Iso: control($('cIso'), {
     name: 'ISO', hint: 'Усиление сигнала матрицы: выше ISO — светлее кадр, но больше шума.',
-    values: () => ISO_LIST, index: () => (S.mode === 'AUTO' ? 0 : idx(ISO_LIST, S.iso)),
+    values: isoList, index: () => (S.mode === 'AUTO' ? 0 : idx(isoList(), S.iso)),
     active: () => S.mode !== 'AUTO', set: (v) => { S.iso = v; },
     format: (v) => (v === 'AUTO' ? `AUTO · ${R.iso}` : String(v)), tag: () => (S.mode === 'AUTO' ? 'подбирает камера' : 'колесо → вправо'),
   }),
@@ -387,6 +393,12 @@ function setKey(k, v) {
   if (k === 'pan' && !v) S.yaw = 0;
   if (k === 'area') { touchTrack = false; if (v !== 'track') trackRoot = null; }
   if (k === 'drive') brIdx = 0;
+  if (k === 'pp') {
+    const msg = [];
+    if (ppLog(v) && typeof S.iso === 'number' && S.iso < isoMin(v)) msg.push(`С гаммой S-Log минимальное ISO — ${isoMin(v)}: ISO поднято до ${isoMin(v)}.`);
+    if (ppOn(v) && !ppOn()) msg.push('Творческий вид и DRO при профиле не действуют, как на камере.');
+    if (msg.length) toast(msg.join(' '), 'info');
+  }
   S[k] = v;
   if (menu.open) menu.render();
   if (['fm', 'area', 'eyeAF', 'eyeSubj', 'pan'].includes(k)) acquireFocus(); else update();
@@ -421,7 +433,8 @@ function update() {
   if (S.N < ls.maxN) S.N = O.nearest(apertureList(), ls.maxN);
   const mv = isMovie();
   if (mv && !vidShutters().some((x) => Math.abs(x - S.t) < 1e-9)) S.t = O.nearest(vidShutters(), Math.min(S.t, vidShutters()[0]));
-  R = O.solveExposure(mv ? { ...S, tMaxAuto: 1 / S.fps } : S, ls, evSource());
+  if (typeof S.iso === 'number' && S.iso < isoMin()) S.iso = isoMin();
+  R = O.solveExposure(mv ? { ...S, isoMin: isoMin(), tMaxAuto: 1 / S.fps } : { ...S, isoMin: isoMin() }, ls, evSource());
   for (const c of Object.values(C)) c.refresh();
   document.querySelectorAll('#modes button').forEach((b) => b.setAttribute('aria-checked', String(b.dataset.mode === S.mode)));
   document.querySelectorAll('#focusModes button').forEach((b) => { b.setAttribute('aria-checked', String(b.dataset.fm === S.fm)); const off = isMovie() && !VIDEO_FM.includes(b.dataset.fm); b.disabled = off; b.title = off ? 'В режиме «Видео» доступны только AF-C и MF' : ''; });
@@ -446,7 +459,7 @@ function update() {
   $('oAf').textContent = S.fm === 'MF' ? `MF ${O.fmtDist(focusTarget)}` : `${S.fm}${S.eyeAF ? ' 👁' : ''}`;
   $('oMeter').textContent = METER_NAMES[S.meter];
   $('oWb').textContent = WB_TAG[S.wb] || `${wbKelvin()}K`;
-  $('oLook').textContent = S.lvOff ? 'VIEW' : S.look;
+  $('oLook').textContent = S.lvOff ? 'VIEW' : ppOn() ? S.pp : S.look;
   $('oIs').classList.toggle('off', !S.steady || S.tripod);
   $('oAel').hidden = lockedEV == null;
   $('oT').textContent = O.fmtShutter(R.t);
@@ -590,6 +603,7 @@ const menu = new CameraMenu($('camMenu'), {
   S,
   snapshot: () => JSON.parse(JSON.stringify(Object.fromEntries(Object.keys(DEFAULTS).map((k) => [k, S[k]])))),
   set: (k, v) => setKey(k, v),
+  isoMin: () => isoMin(),
   refresh: () => update(),
   recording: () => V.rec,
   stopRec: () => recStop(),
@@ -782,7 +796,7 @@ const PICK = {
   N: { title: 'Диафрагма', opts: () => apertureList().map((n) => [n, O.fmtF(n)]), cur: () => R.N, set: (v) => { S.N = v; onChange(); },
     note: () => 'Меньше число F — больше света и сильнее размыт фон.',
     lock: () => (S.mode === 'A' || S.mode === 'M' ? null : [`В режиме ${modeName(S.mode)} диафрагму подбирает камера.`, 'mode', 'M', 'Режим M']) },
-  iso: { title: 'ISO', opts: () => ISO_LIST.map((v) => [v, v === 'AUTO' ? 'ISO AUTO' : String(v)]), cur: () => (S.mode === 'AUTO' ? 'AUTO' : S.iso), set: (v) => { S.iso = v; onChange(); },
+  iso: { title: 'ISO', opts: () => isoList().map((v) => [v, v === 'AUTO' ? 'ISO AUTO' : String(v)]), cur: () => (S.mode === 'AUTO' ? 'AUTO' : S.iso), set: (v) => { S.iso = v; onChange(); },
     note: () => `Сейчас ISO ${R.iso}. Выше ISO — светлее и шумнее.`,
     lock: () => (S.mode === 'AUTO' ? ['В режиме iA ISO подбирает камера.', 'mode', 'M', 'Режим M'] : null) },
   ec: { title: 'Экспокоррекция', opts: () => O.ECS.map((v) => [v, O.fmtEV(v)]), cur: () => S.ec, set: (v) => { S.ec = v; onChange(); },
@@ -1074,8 +1088,8 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let brIdx = 0;                        // номер кадра в покадровом брекетинге
 // Экспозиция кадра брекетинга: в M с ручным ISO сдвигается выдержка, иначе — как экспокоррекция
 function bracketRes(shift) {
-  if (S.mode === 'M' && S.iso !== 'AUTO') return O.solveExposure({ ...S, t: O.nearest(O.SHUTTERS, S.t * 2 ** shift) }, lensSpec(), evSource());
-  return O.solveExposure({ ...S, ec: S.ec + shift }, lensSpec(), evSource());
+  if (S.mode === 'M' && S.iso !== 'AUTO') return O.solveExposure({ ...S, isoMin: isoMin(), t: O.nearest(O.SHUTTERS, S.t * 2 ** shift) }, lensSpec(), evSource());
+  return O.solveExposure({ ...S, isoMin: isoMin(), ec: S.ec + shift }, lensSpec(), evSource());
 }
 let reviewT = 0;
 function showReview(url, sec) {
@@ -1119,7 +1133,7 @@ async function captureOne(t0, mod = {}) {
   const phi = Math.random() * Math.PI * 2;
   const pm = st.pan ? panMover() : null;
   const seen = SC.movers.map(() => false);           // попал ли объект в кадр за время выдержки
-  const out = pipe.capture(SC.scene, camera, { f: st.f, N: res.N, focus, iso: res.iso, gain: gainFor(res), wb: O.wbGains(A.wbK), look: st.look, dro: st.dro, nr: st.nr }, {
+  const out = pipe.capture(SC.scene, camera, { f: st.f, N: res.N, focus, iso: res.iso, gain: gainFor(res), wb: O.wbGains(A.wbK), ...ppParams(st, res.iso), nr: st.nr }, {
     frames,
     step: (k) => {
       const s = frames > 1 ? k / (frames - 1) : 0;
@@ -1285,7 +1299,7 @@ function openPhoto(i) {
     if (!$('photo').open) $('photo').showModal();
     return;
   }
-  $('phExif').innerHTML = `<b>Снимок ${s.n}</b><br>${lensById(s.st.lensId).name}<br>${exifLine(s)} · ${s.st.mode === 'AUTO' ? 'iA' : s.st.mode}<br>ББ ${WB_TAG[s.st.wb] ? `${WB_TAG[s.st.wb]} ` : ''}${s.A.wbK} K${s.tag ? ` · ${s.tag}` : ''} · ${s.st.look} · замер «${METER_NAMES[s.st.meter]}»<br>Фокус ${O.fmtDist(s.focus)}`;
+  $('phExif').innerHTML = `<b>Снимок ${s.n}</b><br>${lensById(s.st.lensId).name}<br>${exifLine(s)} · ${s.st.mode === 'AUTO' ? 'iA' : s.st.mode}<br>ББ ${WB_TAG[s.st.wb] ? `${WB_TAG[s.st.wb]} ` : ''}${s.A.wbK} K${s.tag ? ` · ${s.tag}` : ''} · ${ppOn(s.st.pp) ? s.st.pp : s.st.look} · замер «${METER_NAMES[s.st.meter]}»<br>Фокус ${O.fmtDist(s.focus)}`;
   $('phMission').innerHTML = s.mission ? `<div class="phm ${s.mission.pass ? 'pass' : 'fail'}"><b>${s.mission.pass ? '✓ Задание выполнено' : '✗ Задание не выполнено'}: ${s.mission.title}</b><ul>${s.mission.results.map((r) => `<li class="${r.ok ? 'ok' : 'bad'}">${r.ok ? '✓' : '✗'} ${r.text}</li>`).join('')}</ul></div>` : '';
   $('phNotes').innerHTML = notesFor(s).map(([c, t]) => `<li class="${c}">${t}</li>`).join('');
   drawHist(s.url);
@@ -1315,16 +1329,13 @@ $('phPrev').addEventListener('click', () => openPhoto(cur - 1));
 $('phNext').addEventListener('click', () => openPhoto(cur + 1));
 $('photo').addEventListener('click', (e) => { if (e.target === $('photo')) $('photo').close(); });
 
-// Живая гистограмма по сетке экспозамера
+// Живая гистограмма — по готовой картинке видоискателя, как на α7 IV: творческий вид и DRO меняют её форму
+// (VV растягивает к краям, NT и FL сжимают к середине), экспокоррекция и ISO сдвигают
 const acesJS = (x) => clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0, 1);
 function drawLiveHist() {
   const c = $('vfHist'), g = c.getContext('2d');
-  const bins = new Array(48).fill(0), gain = gainFor(R);
-  for (const v of pipe.meterLog) {
-    const s = acesJS(2 ** v * gain);
-    const srgb = s <= 0.0031308 ? s * 12.92 : 1.055 * s ** (1 / 2.4) - 0.055;
-    bins[Math.min(47, Math.floor(srgb * 48))]++;
-  }
+  const bins = new Array(48).fill(0), px = pipe.readHist();
+  for (let i = 0; i < px.length; i += 4) bins[Math.min(47, Math.floor((0.2126 * px[i] + 0.7152 * px[i + 1] + 0.0722 * px[i + 2]) * 48 / 256))]++;
   const max = Math.max(...bins) || 1;
   g.clearRect(0, 0, c.width, c.height);
   g.fillStyle = 'rgba(0,0,0,.45)'; g.fillRect(0, 0, c.width, c.height);
@@ -1375,7 +1386,7 @@ function liveParams() {
   return {
     f: S.f, N: R.N, focus: focusCur, iso: R.iso, nr: S.nr,
     gain: lv ? GAIN0 * 2 ** (12 - evSource()) : gainFor(R), wb: O.wbGains(lv ? O.awbKelvin(SC.lightK) : wbKelvin()),
-    look: lv ? 'ST' : S.look, dro: lv ? 0 : S.dro,
+    ...(lv ? { pp: S.pp, look: 'ST', dro: 0, noiseIso: ppLog() ? R.iso / 8 : R.iso } : ppParams(S, R.iso)),
     peak: S.peakOn ? S.peakLvl : 0, peakColor: PEAK[S.peakColor], zebra: S.zebraOn ? zebraThr()[0] : 0, zebraHi: zebraThr()[1],
   };
 }

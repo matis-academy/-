@@ -75,30 +75,32 @@ export function solveExposure(st, lens, sceneEV) {
   // авто-ISO держит выдержку не длиннее 1/f (настройка «Мин. выдержка»: медленнее — 1/(f/2), быстрее — 1/(2f)); в видео — не длиннее кадра
   const tvHand = st.tMaxAuto ? tvMin : log2(lens.f * ({ slower: 0.25, slow: 0.5, fast: 2, faster: 4 }[st.autoMinSS] || 1));
   const isoMax = isoAuto ? log2(AUTO_ISO_MAX / 100) : 0;
-  let isoS = isoAuto ? 0 : isoShift(st.iso);
+  // st.isoMin: нижняя граница ISO (с гаммой S-Log на α7 IV — 800)
+  const isoLo = st.isoMin ? log2(st.isoMin / 100) : 0;
+  let isoS = isoAuto ? isoLo : Math.max(isoLo, isoShift(st.iso));
   const need = () => sceneEV + isoS - ec;      // нужное av + tv
   let av, tv, warnN = false, warnT = false;
 
   if (mode === 'AUTO' || mode === 'P') {
     av = clamp(avMin + Math.max(0, need() - 10) * 0.5, avMin, Math.min(avMax, 8));
     tv = need() - av;
-    if (isoAuto && tv < tvHand) { isoS = clamp(isoS + (tvHand - tv), 0, isoMax); tv = need() - av; }
+    if (isoAuto && tv < tvHand) { isoS = clamp(isoS + (tvHand - tv), isoLo, isoMax); tv = need() - av; }
     if (tv < tvMin) tv = tvMin;
     if (tv > tvMax) { av = clamp(need() - tvMax, avMin, avMax); tv = clamp(need() - av, tvMin, tvMax); }
   } else if (mode === 'A') {
     av = clamp(log2(st.N ** 2), avMin, avMax);
     tv = need() - av;
-    if (isoAuto && tv < tvHand) { isoS = clamp(isoS + (tvHand - tv), 0, isoMax); tv = need() - av; }
+    if (isoAuto && tv < tvHand) { isoS = clamp(isoS + (tvHand - tv), isoLo, isoMax); tv = need() - av; }
     if (tv < tvMin || tv > tvMax) { warnT = true; tv = clamp(tv, tvMin, tvMax); }
   } else if (mode === 'S') {
     tv = log2(1 / st.t);
     av = need() - tv;
-    if (isoAuto && av < avMin) { isoS = clamp(isoS + (avMin - av), 0, isoMax); av = need() - tv; }
+    if (isoAuto && av < avMin) { isoS = clamp(isoS + (avMin - av), isoLo, isoMax); av = need() - tv; }
     if (av < avMin || av > avMax) { warnN = true; av = clamp(av, avMin, avMax); }
   } else {                                       // M
     av = clamp(log2(st.N ** 2), avMin, avMax);
     tv = log2(1 / st.t);
-    if (isoAuto) isoS = clamp(av + tv - sceneEV + ec, 0, isoMax);
+    if (isoAuto) isoS = clamp(av + tv - sceneEV + ec, isoLo, isoMax);
   }
 
   const N = nearest(APERTURES.filter((x) => x >= lens.maxN - 1e-6 && x <= lens.minN + 1e-6), Math.sqrt(2 ** av));

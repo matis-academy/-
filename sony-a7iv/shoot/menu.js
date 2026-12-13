@@ -3,7 +3,7 @@
 // с состоянием S через привязки (makeBindings), остальные просто запоминают выбранное значение.
 import * as O from './optics.js?v=4';
 import { MENU_TABS, KEY_DEFAULTS } from './menu-data.js?v=2';
-import { HELP } from './menu-help.js?v=1';
+import { HELP } from './menu-help.js?v=2';
 
 const svg = (d) => `<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
 const ICONS = {
@@ -80,6 +80,7 @@ export function makeBindings(api, X) {
   map('shoot11_1', 'grid', { 'Сетка 3x3': 'thirds', 'Квадратн. сетка': 'square', 'Диаг.+квад.сет.': 'diag' }, { sim: 'Вид сетки.' });
   map('shoot11_2a', 'lvOff', { 'Отобр. парам.ВКЛ': false, 'Отоб.парам.ВЫКЛ': true }, { sim: 'При ВЫКЛ видоискатель всегда показывает «правильную» яркость без баланса белого и стиля — снимок может отличаться.' });
   map('exp0_1', 'iso', Object.fromEntries([['ISO AUTO', 'AUTO'], ...O.ISOS.map((v) => [String(v), v])]), { sim: 'Чувствительность: светлее и шумнее.' });
+  { const b = B.exp0_1, opts = b.opts; b.opts = () => opts().filter((l) => l === 'ISO AUTO' || +l >= (api.isoMin?.() || 100)); }   // с S-Log — от ISO 800
   map('exp0_3', 'autoMinSS', { 'SLOWER (Длиннее)': 'slower', 'SLOW (Медленная)': 'slow', 'STD (Стандартная)': 'std', 'FAST (Быстрая)': 'fast', 'FASTER (Короче)': 'faster' },
     { sim: 'Порог выдержки, после которого ISO AUTO поднимает ISO: STD — 1/f, SLOW — 1/(f/2), SLOWER — 1/(f/4), FAST — 1/(2f), FASTER — 1/(4f).' });
   map('exp1_0', 'ec', Object.fromEntries(O.ECS.map((v) => [O.fmtEV(v), v])), { sim: 'Сдвигает экспозицию автоматических режимов.' });
@@ -96,6 +97,17 @@ export function makeBindings(api, X) {
   map('exp4_1', 'awbPri', { Стандартная: 'std', Атмосфера: 'amb', Белый: 'white' }, { sim: 'Сколько «тёплого» света оставляет AWB.' });
   map('exp5_0', 'dro', { Выкл: false, 'Опт.Д-диап.: Авто': true }, { sim: 'Вытягивает тени.' });
   map('exp5_1', 'look', tbl(MENU_ITEM('exp5_1').opts, MENU_ITEM('exp5_1').opts), { sim: 'Стиль цвета и контраста.' });
+  // Профиль изобр. (справочник, стр. 209): на камере есть «Выкл» и PP1–PP11, заводское — «Выкл»
+  MENU_ITEM('exp5_2').def = 'Выкл';
+  map('exp5_2', 'pp', Object.fromEntries(['Выкл', ...MENU_ITEM('exp5_2').opts.filter((l) => l !== 'Выкл')].map((l) => [l, l === 'Выкл' ? 'off' : l])), {
+    sim: 'PP8 и PP9 — гамма S-Log3: плоская серая картинка под цветокоррекцию, ISO от 800. PP11 — S-Cinetone: мягкий контраст и тёплая кожа; в тренажёре этот вид передан приблизительно. Остальные профили в симуляторе показывают стандартную картинку. Пока профиль включён, Творческий вид и DRO не действуют.' });
+  // Справочник, стр. 206 и 185: при включённом Профиле изобр. Творческий вид зафиксирован («–»), DRO не работает
+  const ppOn = () => !!S.pp && S.pp !== 'off';
+  const PP_LOCK = 'Пока включён Профиль изобр., этот пункт не действует — как на камере. Выключите профиль: MENU → Эксп./цвет → Профиль изобр. → Выкл.';
+  for (const id of ['exp5_0', 'exp5_1']) {
+    const b = B[id], get = b.get, opts = b.opts, set = b.set;
+    Object.assign(b, { get: () => (ppOn() ? '–' : get()), opts: () => (ppOn() ? ['–'] : opts()), set: (l) => { if (!ppOn()) set(l); }, open: () => (ppOn() ? PP_LOCK : null) });
+  }
   map('exp6_0', 'zebraOn', onOff, { sim: 'Штриховка ярких мест в видоискателе.' });
   map('exp6_1', 'zebraLvl', { 70: 70, 75: 75, 80: 80, 85: 85, 90: 90, 95: 95, 100: 100, '100+': 101, 'Пользоват. 1': 'c1', 'Пользоват. 2': 'c2' }, {
     sim: 'Порог яркости зебры. «Пользоват.» — зебра только в заданном диапазоне или от минимального значения и выше.',

@@ -726,7 +726,19 @@ for (const rec of partObjects.values()) {
 
 // ───────────────────────── Состояние / UI ─────────────────────────
 const byId = new Map(PARTS.map((p) => [p.id, p]));
-let lang = 'ru';
+const localeParams = new URLSearchParams(location.search);
+let lang = localeParams.get('lang') === 'en' ? 'en' : 'ru';
+if (lang === 'en' && localeParams.get('from') === 'uk') {
+  const back = document.querySelector('.lang-b[data-lang=ru]');
+  back.textContent = 'UA';
+  back.addEventListener('click', event => {
+    event.stopImmediatePropagation();
+    const url = new URL(location.href);
+    url.searchParams.set('lang', 'uk');
+    url.searchParams.delete('from');
+    location.assign(url.href);
+  }, true);
+}
 let hoverId = null, pinnedId = null;
 let lensOn = true, screenOpen = false;
 
@@ -806,7 +818,9 @@ function applySearch() {
   const q = document.getElementById('search').value.trim().toLowerCase();
   listEl.querySelectorAll('.item').forEach((el) => {
     const p = byId.get(el.dataset.id);
-    const hay = [p.ru, p.en, p.label, p.dru, p.den, p.shoot?.ru, p.shoot?.en, p.view?.ru, p.view?.en].join(' ').toLowerCase();
+    const fields = [p.ru, p.en, p.label, p.dru, p.den, p.shoot?.ru, p.shoot?.en, p.view?.ru, p.view?.en];
+    if (window.sonyTranslate) fields.push(...[p.ru, p.dru, p.shoot?.ru, p.view?.ru].filter(Boolean).map(window.sonyTranslate));
+    const hay = fields.join(' ').toLowerCase();
     el.classList.toggle('hidden', q && !hay.includes(q));
   });
   listEl.querySelectorAll('.grp').forEach((g) => {
